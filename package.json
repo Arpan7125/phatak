@@ -1,0 +1,25 @@
+{
+  "name": "phatak",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gate and parking register for a college campus",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "demo": "node server/index.js --demo",
+    "add-user": "node server/add-user.js",
+    "test": "node --test tests/*.test.js",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
+  }
+}
