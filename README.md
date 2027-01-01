@@ -9,6 +9,8 @@ A gate and parking register for a college campus.
 
 ## Try it
 
+**Live demo:** https://phatak-demo.onrender.com (the first load can take a minute, because the free server sleeps when nobody uses it)
+
 The demo needs Node.js 24 and gives every visitor a made-up campus:
 
 ```
