@@ -1,0 +1,48 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm run lint
+      - run: npm test
+  servers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t phatak .
+      - name: The real server keeps its register through a restart
+        run: |
+          docker run -d --name real -p 3100:3000 -v register:/data phatak
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors localhost:3100/health
+          PASSWORD=$(openssl rand -hex 12)
+          printf 'Gita\noffice\n%s\n' "$PASSWORD" | docker exec -i real node server/add-user.js
+          call() { curl -fsS -b jar -c jar -H 'Content-Type: application/json' "$@"; }
+          call localhost:3100/api/signin -d "{\"name\":\"Gita\",\"password\":\"$PASSWORD\"}"
+          call localhost:3100/api/in -d '{"plate":"CG10AB1234","kind":"four","visitor":"Test","purpose":"CI"}'
+          docker kill real && docker start real
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors localhost:3100/health
+          call 'localhost:3100/api/look?plate=CG10AB1234' | grep '"slot":"C1"'
+          if curl -fsS localhost:3100/api/parking; then echo 'strangers can read the parking'; exit 1; fi
+      - name: The demo runs in 512 MB and stops quickly
+        run: |
+          docker run -d --name demo --memory=512m --memory-swap=512m -p 3200:3000 phatak node server/index.js --demo
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors localhost:3200/health
+          for i in $(seq 10); do curl -fsS -o /dev/null -H 'Content-Type: application/json' localhost:3200/api/demo -d '{"role":"guard"}'; done
+          docker stats --no-stream demo
+          time docker stop -t 20 demo
+          test "$(docker inspect -f '{{.State.ExitCode}}' demo)" = 0

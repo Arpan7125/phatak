@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phatak: gate and parking register</title>
+  <meta name="description" content="A college gate on one screen: type a number plate, let the vehicle in or out, and see every parking place.">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#view">Skip to the content</a>
+  <header>
+    <div class="wide">
+      <p class="brand"><img src="icon.svg" alt="" width="30" height="30"> Phatak</p>
+      <div id="who"></div>
+    </div>
+    <div class="stripes" aria-hidden="true"></div>
+  </header>
+  <nav class="wide" id="tabs" aria-label="Pages" hidden></nav>
+  <main class="wide" id="view" tabindex="-1"><p>Opening…</p></main>
+  <p id="toast" role="status" hidden></p>
+  <noscript><p class="wide">This page needs JavaScript.</p></noscript>
+</body>
+</html>
