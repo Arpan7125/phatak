@@ -35,11 +35,17 @@ function dayOf(value, name) {
   return value;
 }
 
-/** Everything that happens on one campus. */
-export function gate(db, campus) {
+/** Everything that happens on one campus. `most` limits how much a demo campus can hold. */
+export function gate(db, campus, most = {}) {
   const one = (sql, ...values) => db.prepare(sql).get(campus, ...values);
   const all = (sql, ...values) => db.prepare(sql).all(campus, ...values);
   const run = (sql, ...values) => db.prepare(sql).run(campus, ...values);
+
+  function room(table) {
+    if (most[table] && one(`select count(*) as n from ${table} where campus = ?`).n >= most[table]) {
+      throw new Problem(409, 'This demo campus is full. Press “Start over” for a fresh one.');
+    }
+  }
 
   const inside = (plate) => one(`select v.*, s.label from visit v left join slot s on s.id = v.slot
     where v.campus = ? and v.plate = ? and v.out_at is null`, plate);
@@ -75,11 +81,12 @@ export function gate(db, campus) {
       const wanted = vehicle?.kind ?? oneOf(kind, KINDS, 'The kind');
       const guest = vehicle ? null : textOf(visitor, 'The visitor\'s name');
       const why = vehicle ? (reason ? 'Let in with an ended permit' : null) : textOf(purpose, 'The purpose');
+      room('visit');
       const slot = one(`select id, label from slot where campus = ? and kind = ?
         and id not in (select slot from visit where out_at is null and slot is not null) order by id limit 1`, wanted);
       if (!slot) throw new Problem(409, `There is no free place for a ${KIND_NAMES[wanted]}.`, 'full');
-      run(`insert into visit (campus, plate, kind, slot, visitor, purpose, in_at, in_by) values (?, ?, ?, ?, ?, ?, ?, ?)`,
-        plate, wanted, slot.id, guest, why, Date.now(), by);
+      run(`insert into visit (campus, plate, kind, slot, owner, visitor, purpose, in_at, in_by) values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        plate, wanted, slot.id, vehicle?.owner ?? null, guest, why, Date.now(), by);
       return { plate, slot: slot.label };
     });
   }
@@ -96,27 +103,27 @@ export function gate(db, campus) {
   }
 
   function parking() {
-    return all(`select s.label, s.kind, v.plate, v.in_at as since, coalesce(v.visitor, c.owner) as who, v.visitor is not null as guest
+    return all(`select s.label, s.kind, v.plate, v.in_at as since, coalesce(v.visitor, v.owner) as who, v.visitor is not null as guest
       from slot s left join visit v on v.slot = s.id and v.out_at is null
-      left join vehicle c on c.campus = s.campus and c.plate = v.plate
       where s.campus = ? order by s.id`);
   }
 
   /** Newest first. `before` is the last ID of the page before. */
-  function register({ from, to, plate, before }, most = 50) {
+  function register({ from, to, plate, before }, count = 50) {
     const first = from ? Date.parse(`${dayOf(from, 'From')}T00:00:00+05:30`) : 0;
     const last = to ? Date.parse(`${dayOf(to, 'To')}T00:00:00+05:30`) + 86_400_000 : Number.MAX_SAFE_INTEGER;
-    const part = String(plate ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    // "DL 1 C" finds DL01C4321, and "CG 10 AB 12" finds CG10AB0012 as well as CG10AB1234.
+    const part = String(plate ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^([A-Z]{2})(\d)(?=[A-Z])/, '$10$2');
     const below = before === undefined ? Number.MAX_SAFE_INTEGER : Number(before);
     if (!Number.isSafeInteger(below)) throw new Problem(400, 'This page does not exist.');
-    return all(`select v.id, v.plate, v.kind, coalesce(v.visitor, c.owner) as who, v.visitor is not null as guest, v.purpose, s.label as slot,
+    return all(`select v.id, v.plate, v.kind, coalesce(v.visitor, v.owner) as who, v.visitor is not null as guest, v.purpose, s.label as slot,
       v.in_at as inAt, v.out_at as outAt, v.in_by as inBy, v.out_by as outBy
-      from visit v left join slot s on s.id = v.slot left join vehicle c on c.campus = v.campus and c.plate = v.plate
-      where v.campus = ? and v.in_at >= ? and v.in_at < ? and instr(v.plate, ?) > 0 and v.id < ? order by v.id desc limit ?`,
-    first, last, part, below, most);
+      from visit v left join slot s on s.id = v.slot
+      where v.campus = ? and v.in_at >= ? and v.in_at < ? and (instr(v.plate, ?) > 0 or v.plate = ?) and v.id < ? order by v.id desc limit ?`,
+    first, last, part, readPlate(part) ?? '', below, count);
   }
 
-  const vehicles = () => all(`select plate, kind, owner, belongs, permit_until as permitUntil, blocked from vehicle where campus = ? order by owner collate nocase, plate`);
+  const vehicles = () => all(`select plate, kind, owner, belongs, permit_until as permitUntil, blocked, version from vehicle where campus = ? order by owner collate nocase, plate`);
 
   /** Adds a vehicle, or changes the one with this plate when `change` is set. */
   function saveVehicle(given, change) {
@@ -130,10 +137,12 @@ export function gate(db, campus) {
       const there = registered(plate);
       if (there && !change) throw new Problem(409, `${plate} is registered already.`, 'known');
       if (!there && change) throw new Problem(404, `${plate} is not registered.`);
+      if (there && there.version !== given.version) throw new Problem(409, 'Somebody changed this vehicle meanwhile. Press “Cancel” to see it as it is now.', 'changed');
+      if (!there) room('vehicle');
       if (there && there.kind !== kind && inside(plate)) throw new Problem(409, 'The kind cannot change while the vehicle is inside.');
       run(`insert into vehicle (campus, plate, kind, owner, belongs, permit_until, blocked) values (?, ?, ?, ?, ?, ?, ?)
         on conflict (campus, plate) do update set kind = excluded.kind, owner = excluded.owner, belongs = excluded.belongs,
-        permit_until = excluded.permit_until, blocked = excluded.blocked`, plate, kind, owner, belongs, until, blocked);
+        permit_until = excluded.permit_until, blocked = excluded.blocked, version = version + 1`, plate, kind, owner, belongs, until, blocked);
       return { plate };
     });
   }
@@ -146,6 +155,7 @@ export function gate(db, campus) {
     const work = textOf(given.work, 'The work', 100);
     const due = dayOf(given.dueOn, 'The due date');
     if (registered(plate)?.belongs !== 'college') throw new Problem(409, 'Only the college\'s own vehicles are serviced here. Register it first.');
+    room('service');
     run('insert into service (campus, plate, work, due_on) values (?, ?, ?, ?)', plate, work, due);
     return { plate };
   }

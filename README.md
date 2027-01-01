@@ -40,7 +40,7 @@ Run the second command in another window to add the first person, with the role 
 | --- | --- | --- |
 | `PLACES_CARS`, `PLACES_TWO_WHEELERS`, `PLACES_BUSES` | Parking places, used at the first start | 40, 120, 4 |
 | `PHATAK_DB` | The database file | `phatak.db` |
-| `PORT`, `HOST` | Where it listens | 3000, this computer only |
+| `PORT`, `HOST` | Where it listens | 3000, 127.0.0.1 (only this computer) |
 | `HTTPS=yes` | Visitors come over HTTPS | no |
 | `TRUST_PROXY_HOPS` | Proxies in front of it | 0 |
 
@@ -49,10 +49,10 @@ Use HTTPS when other computers can reach it, because people type passwords.
 ## What it does not do
 
 - It doesn't read plates with a camera, and it doesn't move a real barrier.
-- It doesn't check plates with the transport department.
+- It doesn't check plates with the transport department. It knows state plates and the BH series, but not temporary, vintage, diplomatic or army plates.
 - Vehicles are not tracked while they are on the campus.
 - The parking places are counted once, at the first start. There is no screen to change them, to remove people or to change a password.
 
 ## Tests
 
-`npm test` starts the real server and uses it over HTTP. The [GitHub checks](.github/workflows/ci.yml) also kill the server while a vehicle is inside and look whether it is still in the register.
+`npm test` uses the server over HTTP, and also starts it the way you would, with its settings and the first person. The [GitHub checks](.github/workflows/ci.yml) also kill the server while a vehicle is inside and look whether it is still in the register.

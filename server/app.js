@@ -1,12 +1,14 @@
 import express from 'express';
+import { once } from 'node:events';
 import { isIPv6 } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { demo as makeDemo } from './demo.js';
+import { demo as makeDemo, ROOM } from './demo.js';
 import { gate, Problem } from './gate.js';
 import { addPerson, endSession, signIn, startSession, whoHas } from './people.js';
 
 const WEB = fileURLToPath(new URL('../web', import.meta.url));
 const COOKIE = 'phatak';
+const DEMO_REQUESTS = 600; // from one address in a minute
 
 /** One IPv6 customer usually has a whole /64, so those count as one address. */
 export function network(ip) {
@@ -45,8 +47,17 @@ export function createApp(db, { demo = false, hops = 0, secure = false } = {}) {
   });
   app.use(express.static(WEB, { cacheControl: false }));
 
+  let asked = new Map();
+  let minute = 0;
   const api = express.Router();
   app.use('/api', (req, res, next) => {
+    if (demo) {
+      const now = Math.floor(Date.now() / 60_000);
+      if (now !== minute) [asked, minute] = [new Map(), now];
+      const from = network(req.ip);
+      asked.set(from, (asked.get(from) ?? 0) + 1);
+      if (asked.get(from) > DEMO_REQUESTS) throw new Problem(429, 'That was a lot at once. Wait a minute, then try again.');
+    }
     res.set('Cache-Control', 'no-store');
     // Another website cannot make a signed-in browser do something here.
     if (req.method !== 'GET' && req.get('Sec-Fetch-Site') && req.get('Sec-Fetch-Site') !== 'same-origin') throw new Problem(403, 'This came from another website.');
@@ -69,14 +80,13 @@ export function createApp(db, { demo = false, hops = 0, secure = false } = {}) {
       const { role, fresh } = req.body ?? {};
       if (!['guard', 'office'].includes(role)) throw new Problem(400, 'The role is guard or office.');
       const me = whoHas(db, token(req));
-      let person;
       if (me && fresh !== true) {
-        person = db.prepare('select id from person where campus = ? and role = ?').get(me.campus, role).id;
+        db.prepare('update session set person = (select id from person where campus = ? and role = ?) where person = ?').run(me.campus, role, me.id);
       } else {
-        person = samples.open(network(req.ip))[role];
+        const made = samples.open(network(req.ip));
+        if (me) samples.close(me.campus);
+        session(res, made[role]);
       }
-      if (me) endSession(db, token(req));
-      session(res, person);
       res.json({ role });
     });
   } else {
@@ -96,7 +106,7 @@ export function createApp(db, { demo = false, hops = 0, secure = false } = {}) {
     req.me = whoHas(db, token(req));
     if (!req.me) throw new Problem(401, 'Please sign in.');
     if (demo) db.prepare('update campus set used_at = ? where id = ?').run(Date.now(), req.me.campus);
-    req.gate = gate(db, req.me.campus);
+    req.gate = gate(db, req.me.campus, demo ? ROOM : {});
     next();
   });
   // Both roles work at the gate.
@@ -110,13 +120,21 @@ export function createApp(db, { demo = false, hops = 0, secure = false } = {}) {
     next();
   });
   api.get('/register', (req, res) => res.json(req.gate.register(req.query)));
-  api.get('/register.csv', (req, res) => {
+  api.get('/register.csv', async (req, res) => {
     const time = (t) => (t ? new Date(t + 5.5 * 3600_000).toISOString().slice(0, 16).replace('T', ' ') : '');
     // A leading = + - @ would run as a formula in a spreadsheet.
     const cell = (v) => `"${String(v ?? '').replace(/^(?=[=+\-@\t\r])/, "'").replaceAll('"', '""')}"`;
-    const rows = req.gate.register(req.query, 10_000).map((v) => [v.plate, v.who, v.guest ? 'visitor' : 'registered', v.purpose, v.slot, time(v.inAt), v.inBy, time(v.outAt), v.outBy]);
+    const line = (row) => `${row.map(cell).join(',')}\r\n`;
+    const PART = 1000; // a long register goes out piece by piece
+    let rows = req.gate.register(req.query, PART);
     res.type('text/csv').attachment('register.csv');
-    res.send(`\uFEFF${[['Plate', 'Name', 'Who', 'Note', 'Place', 'In (India time)', 'In by', 'Out (India time)', 'Out by'], ...rows].map((r) => r.map(cell).join(',')).join('\r\n')}\r\n`);
+    res.write(`\uFEFF${line(['Plate', 'Name', 'Who', 'Note', 'Place', 'In (India time)', 'In by', 'Out (India time)', 'Out by'])}`);
+    while (rows.length && !res.destroyed) {
+      const text = rows.map((v) => line([v.plate, v.who, v.guest ? 'visitor' : 'registered', v.purpose, v.slot, time(v.inAt), v.inBy, time(v.outAt), v.outBy])).join('');
+      if (!res.write(text)) await Promise.race([once(res, 'drain'), once(res, 'close')]);
+      rows = rows.length < PART ? [] : req.gate.register({ ...req.query, before: rows.at(-1).id }, PART);
+    }
+    res.end();
   });
   api.get('/vehicles', (req, res) => res.json(req.gate.vehicles()));
   api.post('/vehicles', (req, res) => res.status(201).json(req.gate.saveVehicle(req.body ?? {}, false)));

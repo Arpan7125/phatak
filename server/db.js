@@ -15,6 +15,7 @@ create table if not exists vehicle (
   kind text not null check (kind in ('two', 'four', 'bus')), owner text not null,
   belongs text not null check (belongs in ('student', 'staff', 'college')),
   permit_until text, blocked text, -- why the gate should stop it
+  version integer not null default 1,
   primary key (campus, plate)
 ) strict;
 create table if not exists slot (
@@ -24,11 +25,13 @@ create table if not exists slot (
 create table if not exists visit (
   id integer primary key, campus integer not null references campus on delete cascade,
   plate text not null, kind text not null, slot integer references slot,
+  owner text, -- of a registered vehicle, as it was on that day
   visitor text, purpose text, in_at integer not null, out_at integer, in_by text not null, out_by text
 ) strict;
 -- The database itself refuses a vehicle that is inside twice, and two vehicles in one place.
 create unique index if not exists inside_once on visit (campus, plate) where out_at is null;
 create unique index if not exists one_per_slot on visit (slot) where out_at is null;
+create index if not exists visit_slot on visit (slot);
 create index if not exists visit_time on visit (campus, in_at);
 create table if not exists service (
   id integer primary key, campus integer not null references campus on delete cascade,

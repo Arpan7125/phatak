@@ -84,30 +84,46 @@ function table(names, rows) {
     h('tbody', {}, rows.map((row) => h('tr', {}, row.map((cell, i) => h('td', { 'data-name': names[i], class: i === 0 && 'no' }, h('span', {}, cell ?? '–'))))))));
 }
 const pick = (name, all, value) => h('select', { name }, Object.entries(all).map(([k, text]) => h('option', { value: k, selected: k === value }, text)));
+/** Draws a page again after a change. The button that had the focus is gone, so the page gets it. */
+async function again(page, current) {
+  if (!current()) return;
+  try {
+    await page(current);
+  } catch (error) {
+    say(error.message);
+  }
+  if (current()) view.focus({ preventScroll: true });
+}
 const values = (form) => Object.fromEntries(new FormData(form));
 
 // ---------------------------------------------------------------- the gate
 
-function gatePage() {
-  const input = h('input', { id: 'plate', 'aria-label': 'Number plate', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', maxlength: 16, placeholder: 'CG 10 AB 1234', enterkeyhint: 'search' });
+function gatePage(current) {
+  const input = h('input', { id: 'plate', 'aria-label': 'Number plate', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', maxlength: 30, placeholder: 'CG 10 AB 1234', enterkeyhint: 'search' });
   const answer = h('section', { class: 'sheet answer', 'aria-live': 'polite' });
   let asked = 0;
   let timer;
+  let closed = false; // whether the screen already says that the gate is closed
 
   function show(kind, title, ...rest) {
+    closed = false;
     answer.className = `sheet answer ${kind}`;
     // The barrier stays the same element, so that it visibly lifts.
     const road = answer.querySelector('.road') ?? h('div', { class: 'road', 'aria-hidden': 'true' }, h('div', { class: 'post' }, h('div', { class: 'arm' })));
     for (const child of [...answer.children]) if (child !== road) child.remove();
     answer.append(road, h('h2', {}, title), ...rest.filter(Boolean));
   }
-  const idle = () => show('', 'The gate is closed', h('p', {}, 'Type a number plate. Spaces and dashes don’t matter.'));
+  const idle = () => {
+    if (closed) return;
+    show('', 'The gate is closed', h('p', {}, 'Type a number plate. Spaces and dashes don’t matter.'));
+    closed = true;
+  };
 
   async function look(quiet) {
     clearTimeout(timer);
     const mine = ++asked;
     const text = input.value;
-    if (!text.trim()) return idle();
+    if (!text.trim()) return; // one Enter too many must not wipe the last answer
     try {
       const found = await ask(`look?plate=${encodeURIComponent(text)}`);
       if (mine === asked) draw(found);
@@ -122,14 +138,16 @@ function gatePage() {
     const mine = ++asked;
     try {
       const done = await ask(what, body);
-      if (mine !== asked) return;
+      const [title, text] = what === 'in' ? [`Open. Park at ${done.slot}.`, `${spaced(done.plate)} is in the register.`]
+        : ['Open. Goodbye.', `${spaced(done.plate)} was inside for ${howLong(done.minutes)}. ${done.slot ? `Place ${done.slot} is free again.` : ''}`];
+      // The guard has typed the next plate or left this page, but still has to hear about this one.
+      if (mine !== asked || !current()) return say(`${title} ${text}`);
       input.value = '';
-      if (what === 'in') show('open', `Open. Park at ${done.slot}.`, h('p', {}, `${spaced(done.plate)} is in the register.`));
-      else show('open', 'Open. Goodbye.', h('p', {}, `${spaced(done.plate)} was inside for ${howLong(done.minutes)}. ${done.slot ? `Place ${done.slot} is free again.` : ''}`));
+      show('open', title, h('p', {}, text));
       if (matchMedia('(pointer: fine)').matches) input.focus();
       else answer.scrollIntoView({ block: 'nearest' });
     } catch (error) {
-      if (mine !== asked) return;
+      if (mine !== asked || !current()) return say(`${spaced(body.plate)}: ${error.message}${error.status === 0 ? ' It is not clear whether the register has it.' : ''}`);
       if (['inside', 'outside', 'permit', 'blocked'].includes(error.code)) {
         say(error.message);
         await look(); // somebody at another gate was faster
@@ -147,7 +165,8 @@ function gatePage() {
     };
     const who = vehicle && h('p', {}, `${vehicle.owner}. ${BELONGS[vehicle.belongs]}, ${KINDS[vehicle.kind].toLowerCase()}${vehicle.permitUntil ? `, permit until ${showDay(vehicle.permitUntil)}` : ''}.`);
     if (inside) {
-      return show('', `${spaced(plate)} is inside`, inside.visitor ? h('p', {}, `Visitor: ${inside.visitor}.`) : who,
+      const blocked = stop?.startsWith('Blocked');
+      return show(blocked ? 'stop' : '', `${spaced(plate)} is inside${blocked ? ', and blocked' : ''}`, stop && h('p', { class: 'late' }, `${stop}${stop.endsWith('.') ? '' : '.'}${blocked ? ' Ask the office before you let it out.' : ''}`), inside.visitor ? h('p', {}, `Visitor: ${inside.visitor}.`) : who,
         h('p', {}, `For ${since(inside.since)}${inside.slot ? `, at place ${inside.slot}` : ''}.`), button('Let it out', 'out'));
     }
     if (stop?.startsWith('Blocked')) return show('stop', 'Keep the gate closed', who, h('p', {}, `${stop}.`));
@@ -199,25 +218,26 @@ async function registerPage(current) {
   const list = h('div');
   const more = h('div', { class: 'after' });
   let rows = [];
-  let query = {};
+  let query = {}; // the search that the list shows
   let asked = 0;
-  async function load(before) {
+  async function load(wanted, before) {
     const mine = ++asked;
-    const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v));
+    const q = new URLSearchParams(Object.entries(wanted).filter(([, v]) => v));
     const next = await ask(`register?${new URLSearchParams([...q, ...(before ? [['before', before]] : [])])}`);
     if (mine !== asked) return;
+    query = wanted;
     rows = before ? [...rows, ...next] : next;
     list.replaceChildren(rows.length ? table(['Plate', 'Who', 'Place', 'In', 'Out', 'Note'], rows.map((v) => [spaced(v.plate), v.guest ? `${v.who} (visitor)` : v.who, v.slot,
       `${clock.format(v.inAt)}, ${v.inBy}`, v.outAt ? `${clock.format(v.outAt)}, ${v.outBy}` : 'Still inside', v.purpose])) : h('p', { class: 'lead' }, 'Nothing in the register fits this search.'));
     const older = h('button', { type: 'button' }, 'Show older ones');
-    older.onclick = once(older, () => load(rows.at(-1).id));
+    older.onclick = once(older, () => load(query, rows.at(-1).id));
     more.replaceChildren(...(next.length === 50 ? [older] : []), ...(rows.length ? [h('a', { class: 'button', href: `api/register.csv?${q}`, download: 'register.csv' }, 'Download as a spreadsheet')] : []));
   }
   const submit = h('button', { class: 'go' }, 'Search');
   const form = h('form', { class: 'sheet fields' }, h('label', {}, 'From', h('input', { type: 'date', name: 'from' })), h('label', {}, 'To', h('input', { type: 'date', name: 'to' })),
-    h('label', {}, 'Part of a plate', h('input', { name: 'plate', maxlength: 16, autocomplete: 'off' })), submit);
-  form.onsubmit = once(submit, () => { query = values(form); return load(); });
-  await load();
+    h('label', {}, 'Part of a plate', h('input', { name: 'plate', maxlength: 30, autocomplete: 'off' })), submit);
+  form.onsubmit = once(submit, () => load(values(form)));
+  await load(query);
   if (current()) view.replaceChildren(h('h1', {}, 'Register'), h('br'), form, list, more);
 }
 
@@ -235,18 +255,18 @@ async function vehiclesPage(current) {
     const submit = h('button', { class: 'go' }, v ? 'Save' : 'Add');
     const error = h('p', { class: 'error', role: 'alert' });
     const form = h('form', { class: 'sheet' }, h('h2', {}, v ? `Change ${spaced(v.plate)}` : 'Add a vehicle'), h('div', { class: 'fields' },
-      h('label', {}, 'Number plate', h('input', { name: 'plate', required: true, maxlength: 16, value: v ? spaced(v.plate) : '', readonly: Boolean(v), autocomplete: 'off' })),
+      h('label', {}, 'Number plate', h('input', { name: 'plate', required: true, maxlength: 30, value: v ? spaced(v.plate) : '', readonly: Boolean(v), autocomplete: 'off' })),
       h('label', {}, 'Owner', h('input', { name: 'owner', required: true, maxlength: 60, value: v?.owner ?? '', autocomplete: 'off' })),
       h('label', {}, 'Vehicle', pick('kind', KINDS, v?.kind)), h('label', {}, 'Belongs to', belongs), until,
       h('label', {}, 'Reason for a block', h('input', { name: 'blocked', maxlength: 120, value: v?.blocked ?? '', autocomplete: 'off' }))),
-    error, h('div', { class: 'after' }, submit, h('button', { type: 'button', onclick: () => place.replaceChildren(add) }, 'Cancel')));
+    error, h('div', { class: 'after' }, submit, h('button', { type: 'button', onclick: () => again(vehiclesPage, current) }, 'Cancel')));
     belongs.onchange();
     form.onsubmit = once(submit, async () => {
       error.textContent = '';
       try {
-        const { plate } = await ask('vehicles', values(form), v ? 'PUT' : 'POST');
+        const { plate } = await ask('vehicles', { ...values(form), version: v?.version }, v ? 'PUT' : 'POST');
         say(`${spaced(plate)} is saved.`);
-        if (current()) await vehiclesPage(current);
+        await again(vehiclesPage, current);
       } catch (e) {
         error.textContent = e.message;
       }
@@ -274,7 +294,7 @@ async function servicesPage(current) {
   form.onsubmit = once(submit, async () => {
     await ask('services', values(form));
     say('The work is planned.');
-    if (current()) await servicesPage(current);
+    await again(servicesPage, current);
   });
   view.replaceChildren(h('h1', {}, 'Servicing'), h('br'), Object.keys(own).length ? form : h('p', { class: 'lead' }, 'Register one of the college’s own vehicles first.'),
     all.length ? table(['Plate', 'Work', 'Due', 'Done'], all.map((s) => {
@@ -282,7 +302,7 @@ async function servicesPage(current) {
       done.onclick = once(done, async () => {
         await ask(`services/${s.id}/done`, {});
         say(`${s.work}: done.`);
-        if (current()) await servicesPage(current);
+        await again(servicesPage, current);
       });
       const late = !s.doneOn && s.dueOn < today();
       return [spaced(s.plate), s.work, h('span', { class: late && 'late' }, `${showDay(s.dueOn)}${late ? ', overdue' : ''}`), s.doneOn ? showDay(s.doneOn) : done];
@@ -331,7 +351,7 @@ function welcomePage() {
 async function enter(page) {
   ({ me, demo } = await ask('me'));
   if (page) history.replaceState(null, '', `#${page}`);
-  route();
+  await route(page);
 }
 
 function bar() {
